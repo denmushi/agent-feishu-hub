@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.agent-feishu-hub.agent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/path/to/agent-feishu-hub/bin/agent-feishu-hub</string>
+		<string>agent</string>
+		<string>-c</string>
+		<string>/Users/<your-user>/.config/agent-feishu-hub/agent.yaml</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/Users/<your-user>/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>HUB_NODE_TOKEN</key>
+		<string>REPLACE_WITH_NODE_TOKEN</string>
+	</dict>
+	<key>WorkingDirectory</key>
+	<string>/Users/<your-user>/.config/agent-feishu-hub</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>/Users/<your-user>/.config/agent-feishu-hub/logs/agent.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/<your-user>/.config/agent-feishu-hub/logs/agent.err.log</string>
+</dict>
+</plist>

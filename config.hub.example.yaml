@@ -1,0 +1,83 @@
+# 云端 / 常驻中心纯异步分发模式（hub 模式：接收飞书长连接、不下载附件、纯异步投递坐标并接收 WS 回信隧道请求）
+# 用法:
+#   export FEISHU_APP_SECRET="你的飞书AppSecret"
+#   export NODE_A_TOKEN="与agent节点一致的随机长口令"
+#   export NODE_B_TOKEN="与agent节点一致的随机长口令"
+#   agent-feishu-hub hub -c config.hub.yaml
+
+mode: hub
+data_dir: ./data-hub
+log_level: info
+max_concurrent: 8
+
+local_api:
+  listen: "127.0.0.1:18790"
+
+# 多 Bot 扩展结构示例（当前版本先允许配置 1 个运行中 Bot）
+feishu_bots:
+  personal:
+    app_id: "cli_your_app_id"
+    app_secret_env: "FEISHU_APP_SECRET"
+    owner_open_id: "ou_your_open_id"
+    owner_private_chat_id: ""
+    allowed_senders:
+      - "ou_your_open_id" # Hub 入口层严格本人拦截
+    ack_reaction: true
+    enable_group_mentions: true
+    enable_document_comments: true
+
+server:
+  listen: "127.0.0.1:8790"
+  agent_tokens:
+    workstation-a:
+      token_env: "NODE_A_TOKEN"
+      allowed_agents: ["node-a-manager"]
+    workstation-b:
+      token_env: "NODE_B_TOKEN"
+      allowed_agents: ["node-b-manager"]
+
+agents:
+  node-a-manager:
+    transport: remote
+    driver: agy_desktop
+    offline_policy: notify_and_queue
+    timeout: 1m
+
+  node-b-manager:
+    transport: remote
+    driver: agy_desktop
+    offline_policy: notify_and_queue
+    timeout: 1m
+
+routes:
+  - name: "前缀点名节点 A"
+    match:
+      bot_id: personal
+      prefix: "/a"
+    target: "node-a-manager"
+    strip_prefix: true
+
+  - name: "前缀点名节点 B"
+    match:
+      bot_id: personal
+      prefix: "/b"
+    target: "node-b-manager"
+    strip_prefix: true
+
+  - name: "云文档评论交给节点 A 管理者"
+    match:
+      bot_id: personal
+      source_type: document_comment
+    target: "node-a-manager"
+
+  - name: "群聊 @Bot"
+    match:
+      bot_id: personal
+      source_type: group_mention
+    target: "node-a-manager"
+
+  - name: "私聊默认"
+    match:
+      bot_id: personal
+      source_type: private_chat
+    target: "node-a-manager"

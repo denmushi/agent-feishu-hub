@@ -1,0 +1,35 @@
+# 本地电脑节点模式（agent 模式：反向 WS 连向中心 Hub，在本机 Antigravity 桌面版运行管理者会话，
+# 并开放本地回环 local_api 让管理者/Worker 经 WS 隧道调用 send-user / reply-message 等原子工具）
+# 可直接配合 deploy/antigravity-sidecar/sidecar.json.example 由桌面版托管启动
+# 推荐凭据管理:
+#   ./bin/agent-feishu-hub init-secrets --mode agent --file ~/.config/agent-feishu-hub/secrets.env
+#   或 ./scripts/setup-secrets.sh --mode agent
+
+mode: agent
+data_dir: ./data-agent
+log_level: info
+# 生产环境建议取消下面注释从 secrets.env 加载 HUB_NODE_TOKEN:
+# env_file: ./secrets.env
+
+local_api:
+  listen: "127.0.0.1:18790"
+
+remote_hub:
+  url: "ws://127.0.0.1:8790/agent/ws"
+  node_id: "workstation-a"
+  token_env: "HUB_NODE_TOKEN"
+  reconnect_initial: 2s
+  reconnect_max: 30s
+  heartbeat_interval: 25s
+
+agents:
+  node-a-manager:
+    transport: local
+    driver: agy_desktop
+    timeout: 1m
+    resume_sessions: true
+    options:
+      project_id: "REPLACE_WITH_FEISHU_DESK_PROJECT_ID"
+      model: "flash"
+      manager_title: "[飞书管理者]"
+      pin_manager: true

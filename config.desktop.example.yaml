@@ -1,0 +1,59 @@
+# Antigravity 桌面版纯异步管理者模式（通过桌面版 Sidecar 托管）
+# 推荐直接让任意本机 Agent 按 .agents/skills/setup-agy-desktop/SKILL.md 自动完成配置。
+# 推荐凭据管理方式：使用 `agent-feishu-hub init-secrets` 或 `scripts/setup-secrets.sh`
+# 生成 ~/.config/agent-feishu-hub/secrets.env（0600），再在配置中启用 env_file: ./secrets.env，
+# 搭配 app_id_env / app_secret_env / owner_open_id_env 引用，无需在 YAML 中明文存放任何密钥。
+
+mode: standalone
+data_dir: ./data-desktop
+log_level: info
+max_concurrent: 4
+# 生产环境建议取消下面注释并从 secrets.env 加载全部凭据:
+# env_file: ./secrets.env
+
+local_api:
+  listen: "127.0.0.1:18790"
+  # token_file 默认 <data_dir>/local_api.token（自动生成随机 256-bit hex）
+  # runtime_file 默认 ~/.config/agent-feishu-hub/runtime.json
+
+feishu:
+  app_id: "cli_your_app_id"
+  # 搭配 env_file 时可改用: app_id_env: "FEISHU_APP_ID"
+  app_secret_env: "FEISHU_APP_SECRET"
+  owner_open_id: "ou_your_open_id"
+  # 搭配 env_file 时可改用: owner_open_id_env: "FEISHU_OWNER_OPEN_ID"
+  owner_private_chat_id: ""
+  allowed_senders:
+    - "ou_your_open_id" # Hub 入口层严格本人拦截（使用 owner_open_id_env 时可省略，默认自动只放行 Owner）
+  ack_reaction: true
+  enable_group_mentions: true
+  enable_document_comments: true
+
+agents:
+  agy-manager:
+    transport: local
+    driver: agy_desktop
+    timeout: 1m
+    resume_sessions: true
+    options:
+      # 取自 ~/.gemini/config/projects/<project_id>.json（feishu-desk 专属项目 UUID）
+      project_id: "REPLACE_WITH_FEISHU_DESK_PROJECT_ID"
+      model: "flash"
+      manager_title: "[飞书管理者]"
+      pin_manager: true
+
+routes:
+  - name: "云文档与多维表格评论"
+    match:
+      source_type: document_comment
+    target: "agy-manager"
+
+  - name: "群聊 @Bot"
+    match:
+      source_type: group_mention
+    target: "agy-manager"
+
+  - name: "私聊默认"
+    match:
+      source_type: private_chat
+    target: "agy-manager"

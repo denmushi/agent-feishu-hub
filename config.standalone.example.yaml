@@ -1,0 +1,57 @@
+# 本地单机纯异步部署（standalone 模式，使用 Antigravity CLI `agy`）
+# 用法:
+#   ./bin/agent-feishu-hub init-desk --dir ~/feishu-desk
+#   export FEISHU_APP_SECRET="你的飞书AppSecret"
+#   ./bin/agent-feishu-hub check -c config.standalone.example.yaml
+#   ./bin/agent-feishu-hub up    -c config.standalone.example.yaml
+
+mode: standalone
+data_dir: ./data
+log_level: info
+max_concurrent: 4
+
+local_api:
+  listen: "127.0.0.1:18790"
+
+# 单 Bot 快捷写法（也可用 feishu_bots: { personal: { ... } } 形式，当前版本每次运行 1 个 Bot）
+feishu:
+  app_id: "cli_your_app_id"
+  app_secret_env: "FEISHU_APP_SECRET"
+  tenant_key: ""
+  owner_open_id: "ou_your_open_id"
+  owner_private_chat_id: ""
+  allowed_senders:
+    - "ou_your_open_id" # Hub 入口层严格本人拦截
+  activated_at: ""
+  ack_reaction: true
+  enable_group_mentions: true
+  enable_document_comments: true
+  allowed_documents: []
+
+agents:
+  agy-manager:
+    transport: local
+    driver: agy
+    timeout: 1m
+    resume_sessions: true
+    options:
+      binary: "agy"
+      workdir: "~/feishu-desk"
+      add_dirs: [] # 可按需填入额外代码目录路径
+      mode: "auto"
+
+routes:
+  - name: "云文档与多维表格评论"
+    match:
+      source_type: document_comment
+    target: "agy-manager"
+
+  - name: "群聊 @Bot 默认"
+    match:
+      source_type: group_mention
+    target: "agy-manager"
+
+  - name: "私聊默认"
+    match:
+      source_type: private_chat
+    target: "agy-manager"

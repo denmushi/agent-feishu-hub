@@ -1,0 +1,16 @@
+[Unit]
+Description=Agent Feishu Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/agent-feishu-hub
+EnvironmentFile=/etc/agent-feishu-hub/hub.env
+ExecStart=/usr/local/bin/agent-feishu-hub hub -c /etc/agent-feishu-hub/hub.yaml
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

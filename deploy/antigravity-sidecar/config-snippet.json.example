@@ -1,0 +1,9 @@
+{
+  "_comment": "如采用 ~/.gemini/config/sidecars/agent-feishu-hub/sidecar.json，请在 ~/.gemini/config/config.json 的 sidecars 字段中加入下面片段（projectId 填 feishu-desk 专属项目 UUID）：",
+  "sidecars": {
+    "agent-feishu-hub": {
+      "enabled": true,
+      "projectId": "REPLACE_WITH_FEISHU_DESK_PROJECT_ID"
+    }
+  }
+}

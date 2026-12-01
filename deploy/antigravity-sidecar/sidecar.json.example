@@ -1,0 +1,12 @@
+{
+  "display_name": "Feishu Agent Hub",
+  "description": "以纯异步模式将飞书私聊、群聊 @ 和文档评论投递到本机 Antigravity 桌面版管理者会话（密钥由配置中的 env_file: ./secrets.env 加载）",
+  "command": "/path/to/agent-feishu-hub/bin/agent-feishu-hub",
+  "args": [
+    "up",
+    "-c",
+    "/Users/<your-user>/.config/agent-feishu-hub/desktop.yaml"
+  ],
+  "env": {},
+  "restart_policy": "always"
+}
