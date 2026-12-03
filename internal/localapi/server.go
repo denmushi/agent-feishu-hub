@@ -22,7 +22,7 @@ import (
 	"github.com/denmushi/agent-feishu-hub/internal/model"
 )
 
-const maxActionBodyBytes = 2 * 1024 * 1024
+const maxActionBodyBytes = 32 * 1024 * 1024
 
 // RuntimeInfo is written to runtime.json so local CLI commands discover the active local API URL and token file.
 type RuntimeInfo struct {

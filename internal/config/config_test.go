@@ -343,8 +343,8 @@ agents:
 	if cfg2.LocalAPI.Listen != DefaultLocalAPIListen {
 		t.Fatalf("expected default local_api.listen %q, got %q", DefaultLocalAPIListen, cfg2.LocalAPI.Listen)
 	}
-	if !cfg2.Feishu.EffectiveAckReaction() {
-		t.Fatalf("expected default ack_reaction true")
+	if cfg2.Feishu.EffectiveAckReaction() {
+		t.Fatalf("expected default ack_reaction false")
 	}
 	if !cfg2.IsSenderAllowed("ou_owner") || cfg2.IsSenderAllowed("ou_stranger") {
 		t.Fatalf("expected owner-only allowed_senders default")

@@ -82,7 +82,6 @@ feishu:
   app_id_env: "FEISHU_APP_ID"
   app_secret_env: "FEISHU_APP_SECRET"
   owner_open_id_env: "FEISHU_OWNER_OPEN_ID"
-  ack_reaction: true
   enable_group_mentions: true
   enable_document_comments: true
 

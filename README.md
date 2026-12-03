@@ -118,13 +118,14 @@ chmod 600 ~/.config/agent-feishu-hub/config.yaml
    - 运行 `./bin/agent-feishu-hub init-desk --dir ~/feishu-desk` 可生成独立调度工作区（与业务代码总目录隔离，避免外部目录规则相互屏蔽）；
    - 管理者遵循 `prompts/manager-dispatch.md` 维护 `state/workers.json`，结合任务状态与上下文自主决策：**直接答复 / 复用已有 Worker / 创建新的独立顶级 Worker 会话 / 转发停止指令**；
    - 每个 Worker 作为独立顶级会话运行，只读取 `prompts/worker-protocol.md`（上下文里与管理者规则彻底隔离），随时可点开人工插话接管，完成或受阻时通过 `agentapi send-message` 回报管理者。
-3. **原子化 Bot 发信工具（单机与云端部署统一调用）**：
-   - 是否回飞书、回复到私聊还是原群话题/文档评论/仅点赞确认，全部由 Agent 根据语义自主调用本地命令决定：
-     - `agent-feishu-hub send-user`（Bot 私聊 `owner|sender|ou_xxx`）
-     - `agent-feishu-hub reply-message`（回复原消息 / `--in-thread` 群话题）
-     - `agent-feishu-hub send-chat`（发到指定群）
+3. **原子化 Bot 发信工具（单机与云端部署统一调用，能力全部开放给 Agent）**：
+   - 工程层不自动发回复、不自动加表情；收到回执、使用普通文本还是 Markdown 卡片（`--card`）、发送文件附件（`send-file`）、写入飞书云文档或给消息/文档评论点表情（`react`），全部由 Agent 自主调用本地命令决定：
+     - `agent-feishu-hub send-user`（Bot 私聊 `owner|sender|ou_xxx`，支持 `--card --title`）
+     - `agent-feishu-hub reply-message`（回复原消息 / `--in-thread` 群话题，支持 `--card --title`）
+     - `agent-feishu-hub send-chat`（发到指定群，支持 `--card --title`）
      - `agent-feishu-hub reply-comment`（以 Bot 身份回文档评论）
-     - `agent-feishu-hub react`（仅加表情确认）
+     - `agent-feishu-hub send-file`（上传并发送本地文件附件，最大 20MB）
+     - `agent-feishu-hub react`（给 IM 消息或云文档/多维表格评论加表情）
    - 本机进程通过回环 `local_api`（默认 `127.0.0.1:18790` + 随机 Bearer Token）受理上述工具请求；`agent` 模式下自动通过已有 WebSocket 隧道转发到中心 Hub 发出，`App Secret` 无需下发到本地工作机。
    - 携带 `--trace` / `--worker` 发送的消息会自动记录进 SQLite `message_links`，后续用户在飞书里引用回复该消息时，Hub 会自动附带 `quoted_trace_id` 与 `quoted_worker_id` 线索。
 

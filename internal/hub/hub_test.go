@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,13 +25,17 @@ import (
 )
 
 type sentMessage struct {
-	Kind      string // reply_text, chat_text, user_text, reply_comment, react
+	Kind      string // reply_text, chat_text, user_text, reply_card, chat_card, user_card, chat_file, user_file, reply_comment, react, react_comment
 	TargetID  string
 	InThread  bool
 	Emoji     string
+	Title     string
+	Template  string
 	FileType  string
 	FileToken string
 	CommentID string
+	FileName  string
+	FileSize  int
 	Text      string
 	MsgID     string
 	ReplyID   string
@@ -99,11 +104,80 @@ func (m *mockFeishuClient) ReactMessageWithEmoji(_ context.Context, messageID, e
 	return nil
 }
 
-func (m *mockFeishuClient) ReactComment(_ context.Context, meta model.CommentMeta, _ string) error {
+func (m *mockFeishuClient) ReactComment(_ context.Context, meta model.CommentMeta, senderOpenID string) error {
+	return m.ReactCommentWithEmoji(context.Background(), meta, senderOpenID, "Get")
+}
+
+func (m *mockFeishuClient) ReactCommentWithEmoji(_ context.Context, meta model.CommentMeta, _ string, emojiType string) error {
 	m.mu.Lock()
 	m.commentReacts = append(m.commentReacts, meta.ReplyID)
+	msg := sentMessage{
+		Kind:      "react_comment",
+		FileType:  meta.FileType,
+		FileToken: meta.FileToken,
+		CommentID: meta.CommentID,
+		ReplyID:   meta.ReplyID,
+		Emoji:     emojiType,
+	}
+	m.sent = append(m.sent, msg)
 	m.mu.Unlock()
+	m.sentSignal <- msg
 	return nil
+}
+
+func (m *mockFeishuClient) ReplyCard(_ context.Context, messageID, title, template, markdown string, inThread bool, _ string) (string, error) {
+	m.mu.Lock()
+	m.seq++
+	id := fmt.Sprintf("om_card_%d", m.seq)
+	msg := sentMessage{Kind: "reply_card", TargetID: messageID, InThread: inThread, Title: title, Template: template, Text: markdown, MsgID: id}
+	m.sent = append(m.sent, msg)
+	m.mu.Unlock()
+	m.sentSignal <- msg
+	return id, nil
+}
+
+func (m *mockFeishuClient) SendPrivateCard(_ context.Context, chatID, title, template, markdown string, _ string) (string, error) {
+	m.mu.Lock()
+	m.seq++
+	id := fmt.Sprintf("om_chat_card_%d", m.seq)
+	msg := sentMessage{Kind: "chat_card", TargetID: chatID, Title: title, Template: template, Text: markdown, MsgID: id}
+	m.sent = append(m.sent, msg)
+	m.mu.Unlock()
+	m.sentSignal <- msg
+	return id, nil
+}
+
+func (m *mockFeishuClient) SendUserCard(_ context.Context, openID, title, template, markdown string, _ string) (string, error) {
+	m.mu.Lock()
+	m.seq++
+	id := fmt.Sprintf("om_user_card_%d", m.seq)
+	msg := sentMessage{Kind: "user_card", TargetID: openID, Title: title, Template: template, Text: markdown, MsgID: id}
+	m.sent = append(m.sent, msg)
+	m.mu.Unlock()
+	m.sentSignal <- msg
+	return id, nil
+}
+
+func (m *mockFeishuClient) SendPrivateFile(_ context.Context, chatID, fileName string, data []byte, _ string) (string, error) {
+	m.mu.Lock()
+	m.seq++
+	id := fmt.Sprintf("om_chat_file_%d", m.seq)
+	msg := sentMessage{Kind: "chat_file", TargetID: chatID, FileName: fileName, FileSize: len(data), MsgID: id}
+	m.sent = append(m.sent, msg)
+	m.mu.Unlock()
+	m.sentSignal <- msg
+	return id, nil
+}
+
+func (m *mockFeishuClient) SendUserFile(_ context.Context, openID, fileName string, data []byte, _ string) (string, error) {
+	m.mu.Lock()
+	m.seq++
+	id := fmt.Sprintf("om_user_file_%d", m.seq)
+	msg := sentMessage{Kind: "user_file", TargetID: openID, FileName: fileName, FileSize: len(data), MsgID: id}
+	m.sent = append(m.sent, msg)
+	m.mu.Unlock()
+	m.sentSignal <- msg
+	return id, nil
 }
 
 func (m *mockFeishuClient) ReplyText(_ context.Context, messageID, text string, inThread bool, _ string) (string, error) {
@@ -458,17 +532,37 @@ echo '{"event":"result","result":{"conversation_id":"conv-remote-1","status":"SU
 	if mockFC.sentCount() != 0 {
 		t.Fatalf("expected ZERO automatic replies for comment and group, got %d", mockFC.sentCount())
 	}
+	mockFC.mu.Lock()
+	autoReactCount := len(mockFC.reactions) + len(mockFC.commentReacts)
+	mockFC.mu.Unlock()
+	if autoReactCount != 0 {
+		t.Fatalf("expected ZERO automatic reactions from hub, got reactions=%v commentReacts=%v", mockFC.reactions, mockFC.commentReacts)
+	}
 
-	// 3. Explicit atomic Bot actions (all 5) with worker_id persistence.
+	// 3. Explicit atomic Bot actions (text, card, file, comment reply, and message/comment reactions) with worker_id persistence.
 	resUser := h.ExecuteBotAction(ctx, model.BotActionRequest{
 		Action:   model.BotActionSendUser,
 		TraceID:  "FS-000002",
 		WorkerID: "worker-comment-1",
 		Target:   "owner",
-		Text:     "private report for bitable comment",
+		Format:   "card",
+		Title:    "排查汇总",
+		Template: "blue",
+		Text:     "- **结论**：已查明原因",
 	})
 	if !resUser.OK || resUser.MessageID == "" {
-		t.Fatalf("send_user failed: %+v", resUser)
+		t.Fatalf("send_user card failed: %+v", resUser)
+	}
+	resFile := h.ExecuteBotAction(ctx, model.BotActionRequest{
+		Action:         model.BotActionSendFile,
+		TraceID:        "FS-000002",
+		WorkerID:       "worker-comment-1",
+		Target:         "owner",
+		FileName:       "report.md",
+		FileDataBase64: base64.StdEncoding.EncodeToString([]byte("# Report\nok\n")),
+	})
+	if !resFile.OK || resFile.MessageID == "" {
+		t.Fatalf("send_file failed: %+v", resFile)
 	}
 	resReply := h.ExecuteBotAction(ctx, model.BotActionRequest{
 		Action:    model.BotActionReplyMessage,
@@ -502,7 +596,14 @@ echo '{"event":"result","result":{"conversation_id":"conv-remote-1","status":"SU
 		TraceID: "FS-000003",
 		Emoji:   "OK",
 	}); !resReact.OK {
-		t.Fatalf("react failed: %+v", resReact)
+		t.Fatalf("react message failed: %+v", resReact)
+	}
+	if resCmtReact := h.ExecuteBotAction(ctx, model.BotActionRequest{
+		Action:  model.BotActionReact,
+		TraceID: "FS-000002",
+		Emoji:   "THUMBSUP",
+	}); !resCmtReact.OK || resCmtReact.ReplyID != "rep_99" {
+		t.Fatalf("react comment failed: %+v", resCmtReact)
 	}
 
 	// Verify /agents & /help /trace output and drain buffered test sends.

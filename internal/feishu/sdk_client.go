@@ -1,6 +1,7 @@
 package feishu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -396,11 +398,28 @@ func (c *SDKClient) ReactMessageWithEmoji(ctx context.Context, messageID, emojiT
 
 // ReactComment idempotently adds a "Get" reaction to the triggering document comment reply.
 func (c *SDKClient) ReactComment(ctx context.Context, meta model.CommentMeta, senderOpenID string) error {
+	return c.ReactCommentWithEmoji(ctx, meta, senderOpenID, commentAckEmoji)
+}
+
+// ReactCommentWithEmoji idempotently adds an emoji reaction to a Drive / Doc / Bitable comment reply.
+func (c *SDKClient) ReactCommentWithEmoji(ctx context.Context, meta model.CommentMeta, senderOpenID, emojiType string) error {
+	meta.FileType = strings.TrimSpace(meta.FileType)
+	meta.FileToken = strings.TrimSpace(meta.FileToken)
+	meta.CommentID = strings.TrimSpace(meta.CommentID)
+	meta.ReplyID = strings.TrimSpace(meta.ReplyID)
+	if meta.FileType == "" || meta.FileToken == "" || meta.CommentID == "" || meta.ReplyID == "" {
+		return errors.New("file_type, file_token, comment_id, and reply_id are required to react to a comment")
+	}
+	emojiType = strings.TrimSpace(emojiType)
+	if emojiType == "" {
+		emojiType = commentAckEmoji
+	}
+
 	botOpenID, err := c.resolveBotOpenID(ctx)
 	if err != nil {
 		return err
 	}
-	present, err := c.hasCommentReaction(ctx, meta, botOpenID, senderOpenID)
+	present, err := c.hasCommentReaction(ctx, meta, botOpenID, senderOpenID, emojiType)
 	if err != nil || present {
 		return err
 	}
@@ -412,7 +431,7 @@ func (c *SDKClient) ReactComment(ctx context.Context, meta model.CommentMeta, se
 			Body(larkdrivev2.NewUpdateReactionCommentReactionReqBodyBuilder().
 				Action(larkdrivev2.ActionAdd).
 				ReplyId(meta.ReplyID).
-				ReactionType(commentAckEmoji).
+				ReactionType(emojiType).
 				Build()).
 			Build(),
 	)
@@ -425,7 +444,7 @@ func (c *SDKClient) ReactComment(ctx context.Context, meta model.CommentMeta, se
 	return nil
 }
 
-func (c *SDKClient) hasCommentReaction(ctx context.Context, meta model.CommentMeta, botOpenID, senderOpenID string) (bool, error) {
+func (c *SDKClient) hasCommentReaction(ctx context.Context, meta model.CommentMeta, botOpenID, senderOpenID, emojiType string) (bool, error) {
 	cursor := ""
 	for page := 0; page < 10; page++ {
 		resp, err := c.client.Drive.V1.FileCommentReply.List(
@@ -451,7 +470,7 @@ func (c *SDKClient) hasCommentReaction(ctx context.Context, meta model.CommentMe
 				return false, errors.New("comment_reply_author_mismatch")
 			}
 			for _, r := range item.Reactions {
-				if r == nil || strPtr(r.ReactionKey) != commentAckEmoji {
+				if r == nil || strPtr(r.ReactionKey) != emojiType {
 					continue
 				}
 				for _, uid := range r.AheadUsers {
@@ -475,32 +494,8 @@ func (c *SDKClient) hasCommentReaction(ctx context.Context, meta model.CommentMe
 
 // ReplyText replies to an existing Feishu message, automatically chunking oversized text.
 func (c *SDKClient) ReplyText(ctx context.Context, messageID, text string, inThread bool, uuid string) (string, error) {
-	return c.sendChunked(text, uuid, func(contentJSON, partUUID string) (string, error) {
-		resp, err := c.client.Im.V1.Message.Reply(
-			ctx,
-			larkim.NewReplyMessageReqBuilder().
-				MessageId(messageID).
-				Body(larkim.NewReplyMessageReqBodyBuilder().
-					MsgType("text").
-					Content(contentJSON).
-					ReplyInThread(inThread).
-					Uuid(partUUID).
-					Build()).
-				Build(),
-		)
-		if err != nil {
-			return "", fmt.Errorf("feishu reply: %w", err)
-		}
-		if resp == nil || !resp.Success() || resp.Data == nil {
-			code := 0
-			msg := "unknown"
-			if resp != nil {
-				code = resp.Code
-				msg = resp.Msg
-			}
-			return "", fmt.Errorf("feishu reply rejected (code=%d): %s", code, msg)
-		}
-		return strPtr(resp.Data.MessageId), nil
+	return c.sendIndexedParts(uuid, SplitReplyText(text), encodeTextPart, func(contentJSON, partUUID string) (string, error) {
+		return c.replyPayload(ctx, messageID, "text", contentJSON, inThread, partUUID)
 	})
 }
 
@@ -514,38 +509,235 @@ func (c *SDKClient) SendUserText(ctx context.Context, openID, text string, uuid 
 	return c.sendTextByReceiveID(ctx, "open_id", openID, text, uuid)
 }
 
+// ReplyCard replies to an existing Feishu message with a Markdown interactive card, chunking if needed.
+func (c *SDKClient) ReplyCard(ctx context.Context, messageID, title, template, markdown string, inThread bool, uuid string) (string, error) {
+	parts := SplitCardMarkdown(title, template, markdown)
+	return c.sendIndexedParts(uuid, parts, func(part string, idx, total int) (string, error) {
+		return BuildInteractiveCardJSON(numberedCardTitle(title, idx, total), template, numberedCardBody(title, part, idx, total))
+	}, func(contentJSON, partUUID string) (string, error) {
+		return c.replyPayload(ctx, messageID, "interactive", contentJSON, inThread, partUUID)
+	})
+}
+
+// SendPrivateCard creates a Markdown interactive card message in a target chat_id.
+func (c *SDKClient) SendPrivateCard(ctx context.Context, chatID, title, template, markdown string, uuid string) (string, error) {
+	return c.sendCardByReceiveID(ctx, "chat_id", chatID, title, template, markdown, uuid)
+}
+
+// SendUserCard sends a direct Markdown interactive card message to a user by open_id.
+func (c *SDKClient) SendUserCard(ctx context.Context, openID, title, template, markdown string, uuid string) (string, error) {
+	return c.sendCardByReceiveID(ctx, "open_id", openID, title, template, markdown, uuid)
+}
+
+// SendPrivateFile uploads an attachment to Feishu and sends it to a target chat_id.
+func (c *SDKClient) SendPrivateFile(ctx context.Context, chatID, fileName string, data []byte, uuid string) (string, error) {
+	return c.sendFileByReceiveID(ctx, "chat_id", chatID, fileName, data, uuid)
+}
+
+// SendUserFile uploads an attachment to Feishu and sends it to a user by open_id.
+func (c *SDKClient) SendUserFile(ctx context.Context, openID, fileName string, data []byte, uuid string) (string, error) {
+	return c.sendFileByReceiveID(ctx, "open_id", openID, fileName, data, uuid)
+}
+
 func (c *SDKClient) sendTextByReceiveID(ctx context.Context, receiveIDType, receiveID, text, uuid string) (string, error) {
 	receiveID = strings.TrimSpace(receiveID)
 	if receiveID == "" {
 		return "", fmt.Errorf("%s is required", receiveIDType)
 	}
-	return c.sendChunked(text, uuid, func(contentJSON, partUUID string) (string, error) {
-		resp, err := c.client.Im.V1.Message.Create(
-			ctx,
-			larkim.NewCreateMessageReqBuilder().
-				ReceiveIdType(receiveIDType).
-				Body(larkim.NewCreateMessageReqBodyBuilder().
-					ReceiveId(receiveID).
-					MsgType("text").
-					Content(contentJSON).
-					Uuid(partUUID).
-					Build()).
-				Build(),
-		)
-		if err != nil {
-			return "", fmt.Errorf("feishu send message: %w", err)
-		}
-		if resp == nil || !resp.Success() || resp.Data == nil {
-			code := 0
-			msg := "unknown"
-			if resp != nil {
-				code = resp.Code
-				msg = resp.Msg
-			}
-			return "", fmt.Errorf("feishu send rejected (code=%d): %s", code, msg)
-		}
-		return strPtr(resp.Data.MessageId), nil
+	return c.sendIndexedParts(uuid, SplitReplyText(text), encodeTextPart, func(contentJSON, partUUID string) (string, error) {
+		return c.createMessageByReceiveID(ctx, receiveIDType, receiveID, "text", contentJSON, partUUID)
 	})
+}
+
+func (c *SDKClient) sendCardByReceiveID(ctx context.Context, receiveIDType, receiveID, title, template, markdown, uuid string) (string, error) {
+	receiveID = strings.TrimSpace(receiveID)
+	if receiveID == "" {
+		return "", fmt.Errorf("%s is required", receiveIDType)
+	}
+	parts := SplitCardMarkdown(title, template, markdown)
+	return c.sendIndexedParts(uuid, parts, func(part string, idx, total int) (string, error) {
+		return BuildInteractiveCardJSON(numberedCardTitle(title, idx, total), template, numberedCardBody(title, part, idx, total))
+	}, func(contentJSON, partUUID string) (string, error) {
+		return c.createMessageByReceiveID(ctx, receiveIDType, receiveID, "interactive", contentJSON, partUUID)
+	})
+}
+
+func (c *SDKClient) sendFileByReceiveID(ctx context.Context, receiveIDType, receiveID, fileName string, data []byte, uuid string) (string, error) {
+	receiveID = strings.TrimSpace(receiveID)
+	if receiveID == "" {
+		return "", fmt.Errorf("%s is required", receiveIDType)
+	}
+	fileKey, err := c.uploadFile(ctx, fileName, data)
+	if err != nil {
+		return "", err
+	}
+	contentBytes, err := json.Marshal(map[string]string{"file_key": fileKey})
+	if err != nil {
+		return "", err
+	}
+	return c.createMessageByReceiveID(ctx, receiveIDType, receiveID, "file", string(contentBytes), chunkUUID(uuid, 0, 1))
+}
+
+func (c *SDKClient) uploadFile(ctx context.Context, fileName string, data []byte) (string, error) {
+	base := strings.TrimSpace(filepath.Base(strings.TrimSpace(fileName)))
+	if base == "" || base == "." || base == "/" {
+		base = "attachment.bin"
+	}
+	if len(data) == 0 {
+		return "", errors.New("file content is empty")
+	}
+	if len(data) > MaxUploadFileBytes {
+		return "", fmt.Errorf("file exceeds %dMB upload limit", MaxUploadFileBytes/(1024*1024))
+	}
+	resp, err := c.client.Im.V1.File.Create(
+		ctx,
+		larkim.NewCreateFileReqBuilder().
+			Body(larkim.NewCreateFileReqBodyBuilder().
+				FileType(feishuFileType(base)).
+				FileName(base).
+				File(bytes.NewReader(data)).
+				Build()).
+			Build(),
+	)
+	if err != nil {
+		return "", fmt.Errorf("feishu upload file: %w", err)
+	}
+	if resp == nil || !resp.Success() || resp.Data == nil {
+		code := 0
+		msg := "unknown"
+		if resp != nil {
+			code = resp.Code
+			msg = resp.Msg
+		}
+		return "", fmt.Errorf("feishu upload file rejected (code=%d): %s", code, msg)
+	}
+	key := strPtr(resp.Data.FileKey)
+	if key == "" {
+		return "", errors.New("feishu upload file returned empty file_key")
+	}
+	return key, nil
+}
+
+func feishuFileType(fileName string) string {
+	switch strings.ToLower(filepath.Ext(fileName)) {
+	case ".pdf":
+		return "pdf"
+	case ".doc", ".docx":
+		return "doc"
+	case ".xls", ".xlsx", ".csv":
+		return "xls"
+	case ".ppt", ".pptx":
+		return "ppt"
+	case ".mp4":
+		return "mp4"
+	case ".opus":
+		return "opus"
+	default:
+		return "stream"
+	}
+}
+
+func (c *SDKClient) replyPayload(ctx context.Context, messageID, msgType, contentJSON string, inThread bool, partUUID string) (string, error) {
+	resp, err := c.client.Im.V1.Message.Reply(
+		ctx,
+		larkim.NewReplyMessageReqBuilder().
+			MessageId(messageID).
+			Body(larkim.NewReplyMessageReqBodyBuilder().
+				MsgType(msgType).
+				Content(contentJSON).
+				ReplyInThread(inThread).
+				Uuid(partUUID).
+				Build()).
+			Build(),
+	)
+	if err != nil {
+		return "", fmt.Errorf("feishu reply: %w", err)
+	}
+	if resp == nil || !resp.Success() || resp.Data == nil {
+		code, msg := 0, "unknown"
+		if resp != nil {
+			code, msg = resp.Code, resp.Msg
+		}
+		return "", fmt.Errorf("feishu reply rejected (code=%d): %s", code, msg)
+	}
+	return strPtr(resp.Data.MessageId), nil
+}
+
+func (c *SDKClient) createMessageByReceiveID(ctx context.Context, receiveIDType, receiveID, msgType, contentJSON, partUUID string) (string, error) {
+	resp, err := c.client.Im.V1.Message.Create(
+		ctx,
+		larkim.NewCreateMessageReqBuilder().
+			ReceiveIdType(receiveIDType).
+			Body(larkim.NewCreateMessageReqBodyBuilder().
+				ReceiveId(receiveID).
+				MsgType(msgType).
+				Content(contentJSON).
+				Uuid(partUUID).
+				Build()).
+			Build(),
+	)
+	if err != nil {
+		return "", fmt.Errorf("feishu send message: %w", err)
+	}
+	if resp == nil || !resp.Success() || resp.Data == nil {
+		code, msg := 0, "unknown"
+		if resp != nil {
+			code, msg = resp.Code, resp.Msg
+		}
+		return "", fmt.Errorf("feishu send rejected (code=%d): %s", code, msg)
+	}
+	return strPtr(resp.Data.MessageId), nil
+}
+
+func encodeTextPart(part string, idx, total int) (string, error) {
+	if total > 1 {
+		part = fmt.Sprintf("[%d/%d]\n%s", idx+1, total, part)
+	}
+	b, err := json.Marshal(map[string]string{"text": part})
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func numberedCardTitle(title string, idx, total int) string {
+	t := strings.TrimSpace(title)
+	if t == "" || total <= 1 {
+		return t
+	}
+	return fmt.Sprintf("%s (%d/%d)", t, idx+1, total)
+}
+
+func numberedCardBody(title, part string, idx, total int) string {
+	if strings.TrimSpace(title) == "" && total > 1 {
+		return fmt.Sprintf("**[%d/%d]**\n%s", idx+1, total, part)
+	}
+	return part
+}
+
+func (c *SDKClient) sendIndexedParts(
+	baseUUID string,
+	parts []string,
+	encode func(part string, idx, total int) (string, error),
+	send func(contentJSON, partUUID string) (string, error),
+) (string, error) {
+	var lastID string
+	total := len(parts)
+	for idx, part := range parts {
+		contentJSON, err := encode(part, idx, total)
+		if err != nil {
+			return lastID, err
+		}
+		partUUID := chunkUUID(baseUUID, idx, total)
+		id, err := send(contentJSON, partUUID)
+		if err != nil {
+			return lastID, err
+		}
+		if id != "" {
+			lastID = id
+		}
+	}
+	return lastID, nil
 }
 
 // ReplyComment posts a reply to an existing Feishu Drive file / document / bitable comment.
@@ -592,29 +784,6 @@ func (c *SDKClient) ReplyComment(ctx context.Context, fileType, fileToken, comme
 		return "", fmt.Errorf("feishu reply comment rejected (code=%d): %s", code, msg)
 	}
 	return strPtr(resp.Data.ReplyId), nil
-}
-
-func (c *SDKClient) sendChunked(text, baseUUID string, sendPart func(contentJSON, partUUID string) (string, error)) (string, error) {
-	parts := SplitReplyText(text)
-	var lastID string
-	for idx, part := range parts {
-		if len(parts) > 1 {
-			part = fmt.Sprintf("[%d/%d]\n%s", idx+1, len(parts), part)
-		}
-		contentBytes, err := json.Marshal(map[string]string{"text": part})
-		if err != nil {
-			return lastID, err
-		}
-		partUUID := chunkUUID(baseUUID, idx, len(parts))
-		id, err := sendPart(string(contentBytes), partUUID)
-		if err != nil {
-			return lastID, err
-		}
-		if id != "" {
-			lastID = id
-		}
-	}
-	return lastID, nil
 }
 
 func chunkUUID(base string, idx, total int) string {

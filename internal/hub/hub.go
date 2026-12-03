@@ -2,10 +2,12 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -277,7 +279,7 @@ func (h *Hub) processRecord(ctx context.Context, rec store.RequestRecord) {
 		return
 	}
 
-	verified, err := h.verifyAndAck(ctx, fc, botCfg, ev)
+	verified, err := h.verifyIncoming(ctx, fc, ev)
 	if err != nil {
 		h.logger.WarnContext(ctx, "feishu_verify_failed", "trace_id", rec.TraceID, "error", err)
 		_ = h.store.MarkTerminalError(ctx, rec.TraceID, model.StatusFailed, err.Error(), 0)
@@ -319,30 +321,11 @@ func (h *Hub) processRecord(ctx context.Context, rec store.RequestRecord) {
 	h.executeRoutedTask(ctx, fc, botCfg, rec, ev, dec)
 }
 
-func (h *Hub) verifyAndAck(ctx context.Context, fc feishu.Client, botCfg config.FeishuConfig, ev model.IncomingEvent) (model.IncomingEvent, error) {
+func (h *Hub) verifyIncoming(ctx context.Context, fc feishu.Client, ev model.IncomingEvent) (model.IncomingEvent, error) {
 	if ev.SourceType == model.SourceDocumentComment {
-		verified, err := fc.VerifyComment(ctx, ev)
-		if err != nil {
-			return ev, err
-		}
-		if botCfg.EffectiveAckReaction() && verified.Comment != nil {
-			if rerr := fc.ReactComment(ctx, *verified.Comment, verified.SenderOpenID); rerr != nil {
-				h.logger.WarnContext(ctx, "comment_reaction_failed", "error", rerr)
-			}
-		}
-		return verified, nil
+		return fc.VerifyComment(ctx, ev)
 	}
-
-	verified, err := fc.VerifyMessage(ctx, ev)
-	if err != nil {
-		return ev, err
-	}
-	if botCfg.EffectiveAckReaction() {
-		if rerr := fc.ReactMessage(ctx, verified.MessageID); rerr != nil {
-			h.logger.WarnContext(ctx, "message_reaction_failed", "message_id", verified.MessageID, "error", rerr)
-		}
-	}
-	return verified, nil
+	return fc.VerifyMessage(ctx, ev)
 }
 
 func (h *Hub) handleCommand(ctx context.Context, fc feishu.Client, botCfg config.FeishuConfig, rec store.RequestRecord, ev model.IncomingEvent, dec router.Decision) {
@@ -551,33 +534,26 @@ func (h *Hub) ExecuteBotAction(ctx context.Context, req model.BotActionRequest) 
 		if strings.TrimSpace(req.Text) == "" {
 			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "text is required for send_user"}
 		}
-		target := strings.TrimSpace(req.Target)
-		var openID string
-		switch {
-		case target == "" || strings.EqualFold(target, "owner"):
-			if strings.HasPrefix(botCfg.OwnerOpenID, "ou_") {
-				openID = botCfg.OwnerOpenID
-			} else if chatID := h.resolvedOwnerChatID(botID); chatID != "" {
-				msgID, serr := fc.SendPrivateText(ctx, chatID, req.Text, uuid)
-				if serr != nil {
-					return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: serr.Error()}
-				}
-				recordIMLink(msgID, req.Text)
-				return model.BotActionResult{ActionID: actionID, OK: true, BotID: botID, MessageID: msgID}
-			} else {
-				return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "owner_open_id or owner_private_chat_id is not configured"}
-			}
-		case strings.EqualFold(target, "sender"):
-			if !hasRec || !strings.HasPrefix(rec.SenderOpenID, "ou_") {
-				return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "cannot resolve sender open_id without valid trace_id"}
-			}
-			openID = rec.SenderOpenID
-		case strings.HasPrefix(target, "ou_"):
-			openID = target
-		default:
-			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: fmt.Sprintf("invalid send_user target %q (expected owner, sender, or ou_...)", target)}
+		openID, fallbackChatID, terr := h.resolveUserActionTarget(botID, req.Target, botCfg, hasRec, rec)
+		if terr != nil {
+			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: terr.Error()}
 		}
-		msgID, serr := fc.SendUserText(ctx, openID, req.Text, uuid)
+		isCard := strings.EqualFold(strings.TrimSpace(req.Format), "card") || strings.TrimSpace(req.Title) != ""
+		var msgID string
+		var serr error
+		if fallbackChatID != "" {
+			if isCard {
+				msgID, serr = fc.SendPrivateCard(ctx, fallbackChatID, req.Title, req.Template, req.Text, uuid)
+			} else {
+				msgID, serr = fc.SendPrivateText(ctx, fallbackChatID, req.Text, uuid)
+			}
+		} else {
+			if isCard {
+				msgID, serr = fc.SendUserCard(ctx, openID, req.Title, req.Template, req.Text, uuid)
+			} else {
+				msgID, serr = fc.SendUserText(ctx, openID, req.Text, uuid)
+			}
+		}
 		if serr != nil {
 			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: serr.Error()}
 		}
@@ -595,7 +571,14 @@ func (h *Hub) ExecuteBotAction(ctx context.Context, req model.BotActionRequest) 
 		if msgTarget == "" {
 			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "message_id is required for reply_message"}
 		}
-		sentID, rerr := fc.ReplyText(ctx, msgTarget, req.Text, req.InThread, uuid)
+		isCard := strings.EqualFold(strings.TrimSpace(req.Format), "card") || strings.TrimSpace(req.Title) != ""
+		var sentID string
+		var rerr error
+		if isCard {
+			sentID, rerr = fc.ReplyCard(ctx, msgTarget, req.Title, req.Template, req.Text, req.InThread, uuid)
+		} else {
+			sentID, rerr = fc.ReplyText(ctx, msgTarget, req.Text, req.InThread, uuid)
+		}
 		if rerr != nil {
 			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: rerr.Error()}
 		}
@@ -613,7 +596,14 @@ func (h *Hub) ExecuteBotAction(ctx context.Context, req model.BotActionRequest) 
 		if chatID == "" {
 			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "chat_id is required for send_chat"}
 		}
-		sentID, serr := fc.SendPrivateText(ctx, chatID, req.Text, uuid)
+		isCard := strings.EqualFold(strings.TrimSpace(req.Format), "card") || strings.TrimSpace(req.Title) != ""
+		var sentID string
+		var serr error
+		if isCard {
+			sentID, serr = fc.SendPrivateCard(ctx, chatID, req.Title, req.Template, req.Text, uuid)
+		} else {
+			sentID, serr = fc.SendPrivateText(ctx, chatID, req.Text, uuid)
+		}
 		if serr != nil {
 			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: serr.Error()}
 		}
@@ -624,20 +614,7 @@ func (h *Hub) ExecuteBotAction(ctx context.Context, req model.BotActionRequest) 
 		if strings.TrimSpace(req.Text) == "" {
 			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "text is required for reply_comment"}
 		}
-		fileType := strings.TrimSpace(req.FileType)
-		fileToken := strings.TrimSpace(req.FileToken)
-		commentID := strings.TrimSpace(req.CommentID)
-		if ev.Comment != nil {
-			if fileType == "" {
-				fileType = ev.Comment.FileType
-			}
-			if fileToken == "" {
-				fileToken = ev.Comment.FileToken
-			}
-			if commentID == "" {
-				commentID = ev.Comment.CommentID
-			}
-		}
+		fileType, fileToken, commentID, _ := mergeCommentCoords(req, ev)
 		if fileType == "" || fileToken == "" || commentID == "" {
 			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "file_type, file_token, and comment_id are required for reply_comment"}
 		}
@@ -650,7 +627,74 @@ func (h *Hub) ExecuteBotAction(ctx context.Context, req model.BotActionRequest) 
 		}
 		return model.BotActionResult{ActionID: actionID, OK: true, BotID: botID, ReplyID: replyID}
 
+	case model.BotActionSendFile:
+		rawB64 := strings.TrimSpace(req.FileDataBase64)
+		if rawB64 == "" {
+			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "file_data_base64 is required for send_file"}
+		}
+		data, derr := base64.StdEncoding.DecodeString(rawB64)
+		if derr != nil {
+			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: fmt.Sprintf("invalid file_data_base64: %v", derr)}
+		}
+		if len(data) == 0 {
+			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "file content is empty"}
+		}
+		if len(data) > feishu.MaxUploadFileBytes {
+			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: fmt.Sprintf("file exceeds %dMB upload limit", feishu.MaxUploadFileBytes/(1024*1024))}
+		}
+		fileName := strings.TrimSpace(filepath.Base(strings.TrimSpace(req.FileName)))
+		if fileName == "" || fileName == "." || fileName == "/" {
+			fileName = "attachment.bin"
+		}
+
+		var sentID string
+		var ferr error
+		if chatID := strings.TrimSpace(req.ChatID); chatID != "" {
+			sentID, ferr = fc.SendPrivateFile(ctx, chatID, fileName, data, uuid)
+		} else {
+			openID, fallbackChatID, terr := h.resolveUserActionTarget(botID, req.Target, botCfg, hasRec, rec)
+			if terr != nil {
+				return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: terr.Error()}
+			}
+			if fallbackChatID != "" {
+				sentID, ferr = fc.SendPrivateFile(ctx, fallbackChatID, fileName, data, uuid)
+			} else {
+				sentID, ferr = fc.SendUserFile(ctx, openID, fileName, data, uuid)
+			}
+		}
+		if ferr != nil {
+			return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: ferr.Error()}
+		}
+		recordIMLink(sentID, fmt.Sprintf("[file] %s", fileName))
+		return model.BotActionResult{ActionID: actionID, OK: true, BotID: botID, MessageID: sentID}
+
 	case model.BotActionReact:
+		hasExplicitComment := strings.TrimSpace(req.FileType) != "" ||
+			strings.TrimSpace(req.FileToken) != "" ||
+			strings.TrimSpace(req.CommentID) != "" ||
+			strings.TrimSpace(req.ReplyID) != ""
+		isCommentTrace := strings.TrimSpace(req.MessageID) == "" && hasRec && ev.SourceType == model.SourceDocumentComment && ev.Comment != nil
+		if hasExplicitComment || isCommentTrace {
+			fileType, fileToken, commentID, replyID := mergeCommentCoords(req, ev)
+			if fileType == "" || fileToken == "" || commentID == "" || replyID == "" {
+				return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: "file_type, file_token, comment_id, and reply_id are required to react to a comment"}
+			}
+			emoji := strings.TrimSpace(req.Emoji)
+			if emoji == "" {
+				emoji = "Get"
+			}
+			meta := model.CommentMeta{
+				FileType:  fileType,
+				FileToken: fileToken,
+				CommentID: commentID,
+				ReplyID:   replyID,
+			}
+			if rerr := fc.ReactCommentWithEmoji(ctx, meta, "", emoji); rerr != nil {
+				return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: rerr.Error()}
+			}
+			return model.BotActionResult{ActionID: actionID, OK: true, BotID: botID, ReplyID: replyID}
+		}
+
 		msgTarget := strings.TrimSpace(req.MessageID)
 		if msgTarget == "" && hasRec {
 			msgTarget = rec.MessageID
@@ -670,6 +714,51 @@ func (h *Hub) ExecuteBotAction(ctx context.Context, req model.BotActionRequest) 
 	default:
 		return model.BotActionResult{ActionID: actionID, OK: false, BotID: botID, Error: fmt.Sprintf("unsupported bot action %q", req.Action)}
 	}
+}
+
+func (h *Hub) resolveUserActionTarget(botID, target string, botCfg config.FeishuConfig, hasRec bool, rec store.RequestRecord) (openID string, fallbackChatID string, err error) {
+	t := strings.TrimSpace(target)
+	switch {
+	case t == "" || strings.EqualFold(t, "owner"):
+		if strings.HasPrefix(botCfg.OwnerOpenID, "ou_") {
+			return botCfg.OwnerOpenID, "", nil
+		}
+		if chatID := h.resolvedOwnerChatID(botID); chatID != "" {
+			return "", chatID, nil
+		}
+		return "", "", errors.New("owner_open_id or owner_private_chat_id is not configured")
+	case strings.EqualFold(t, "sender"):
+		if !hasRec || !strings.HasPrefix(rec.SenderOpenID, "ou_") {
+			return "", "", errors.New("cannot resolve sender open_id without valid trace_id")
+		}
+		return rec.SenderOpenID, "", nil
+	case strings.HasPrefix(t, "ou_"):
+		return t, "", nil
+	default:
+		return "", "", fmt.Errorf("invalid target %q (expected owner, sender, or ou_...)", t)
+	}
+}
+
+func mergeCommentCoords(req model.BotActionRequest, ev model.IncomingEvent) (fileType, fileToken, commentID, replyID string) {
+	fileType = strings.TrimSpace(req.FileType)
+	fileToken = strings.TrimSpace(req.FileToken)
+	commentID = strings.TrimSpace(req.CommentID)
+	replyID = strings.TrimSpace(req.ReplyID)
+	if ev.Comment != nil {
+		if fileType == "" {
+			fileType = ev.Comment.FileType
+		}
+		if fileToken == "" {
+			fileToken = ev.Comment.FileToken
+		}
+		if commentID == "" {
+			commentID = ev.Comment.CommentID
+		}
+		if replyID == "" {
+			replyID = ev.Comment.ReplyID
+		}
+	}
+	return fileType, fileToken, commentID, replyID
 }
 
 func (h *Hub) sendSystemReply(ctx context.Context, fc feishu.Client, botCfg config.FeishuConfig, traceID string, ev model.IncomingEvent, mode model.ReplyMode, text string) (string, error) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/denmushi/agent-feishu-hub/internal/model"
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 )
 
@@ -56,20 +57,46 @@ func TestRecordLocationAndURL(t *testing.T) {
 func TestSDKClientAtomicActions(t *testing.T) {
 	var paths []string
 	var lastOpenIDReceiveType string
+	var lastMsgType string
+	var lastMsgContent string
+	var lastUploadedName string
+	var lastUploadedType string
 	var lastCommentText string
 	var lastReactionEmoji string
+	var lastCommentReactionEmoji string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
-		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
+
+		if r.URL.Path == "/open-apis/im/v1/files" && r.Method == http.MethodPost {
+			if err := r.ParseMultipartForm(10 << 20); err != nil {
+				t.Errorf("ParseMultipartForm: %v", err)
+			} else {
+				lastUploadedName = r.FormValue("file_name")
+				lastUploadedType = r.FormValue("file_type")
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"file_key":"file_key_99"}}`))
+			return
+		}
+
+		body, _ := io.ReadAll(r.Body)
 
 		switch {
 		case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
 			_, _ = w.Write([]byte(`{"code":0,"tenant_access_token":"t-test","expire":7200}`))
 		case r.URL.Path == "/open-apis/im/v1/messages" && r.Method == http.MethodPost:
 			lastOpenIDReceiveType = r.URL.Query().Get("receive_id_type")
+			var parsed struct {
+				MsgType string `json:"msg_type"`
+				Content string `json:"content"`
+			}
+			_ = json.Unmarshal(body, &parsed)
+			lastMsgType = parsed.MsgType
+			lastMsgContent = parsed.Content
 			_, _ = w.Write([]byte(`{"code":0,"data":{"message_id":"om_sent_99"}}`))
+		case r.URL.Path == "/open-apis/drive/v1/files/docTok/comments/cmt1/replies" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[{"reply_id":"rep1","user_id":"ou_owner","reactions":[]}],"has_more":false}}`))
 		case r.URL.Path == "/open-apis/drive/v1/files/docTok/comments/cmt1/replies" && r.Method == http.MethodPost:
 			var parsed struct {
 				Content struct {
@@ -85,6 +112,13 @@ func TestSDKClientAtomicActions(t *testing.T) {
 				lastCommentText = parsed.Content.Elements[0].TextRun.Text
 			}
 			_, _ = w.Write([]byte(`{"code":0,"data":{"reply_id":"rep_77"}}`))
+		case r.URL.Path == "/open-apis/drive/v2/files/docTok/comments/reaction" && r.Method == http.MethodPost:
+			var parsed struct {
+				ReactionType string `json:"reaction_type"`
+			}
+			_ = json.Unmarshal(body, &parsed)
+			lastCommentReactionEmoji = parsed.ReactionType
+			_, _ = w.Write([]byte(`{"code":0,"data":{}}`))
 		case r.URL.Path == "/open-apis/im/v1/messages/om_target/reactions" && r.Method == http.MethodGet:
 			_, _ = w.Write([]byte(`{"code":0,"data":{"items":[],"has_more":false}}`))
 		case r.URL.Path == "/open-apis/im/v1/messages/om_target/reactions" && r.Method == http.MethodPost:
@@ -110,8 +144,18 @@ func TestSDKClientAtomicActions(t *testing.T) {
 
 	ctx := context.Background()
 	msgID, err := c.SendUserText(ctx, "ou_owner", "hi owner", "uuid-1")
-	if err != nil || msgID != "om_sent_99" || lastOpenIDReceiveType != "open_id" {
-		t.Fatalf("SendUserText got msgID=%q receive_id_type=%q err=%v", msgID, lastOpenIDReceiveType, err)
+	if err != nil || msgID != "om_sent_99" || lastOpenIDReceiveType != "open_id" || lastMsgType != "text" {
+		t.Fatalf("SendUserText got msgID=%q receive_id_type=%q msgType=%q err=%v", msgID, lastOpenIDReceiveType, lastMsgType, err)
+	}
+
+	cardID, err := c.SendUserCard(ctx, "ou_owner", "排查结论", "green", "- **状态**：已定位", "uuid-card-1")
+	if err != nil || cardID != "om_sent_99" || lastMsgType != "interactive" || !strings.Contains(lastMsgContent, `"schema":"2.0"`) || !strings.Contains(lastMsgContent, `"排查结论"`) {
+		t.Fatalf("SendUserCard got cardID=%q type=%q content=%s err=%v", cardID, lastMsgType, lastMsgContent, err)
+	}
+
+	fileID, err := c.SendUserFile(ctx, "ou_owner", "report.pdf", []byte("%PDF-1.4\n"), "uuid-file-1")
+	if err != nil || fileID != "om_sent_99" || lastUploadedName != "report.pdf" || lastUploadedType != "pdf" || lastMsgType != "file" || !strings.Contains(lastMsgContent, `"file_key":"file_key_99"`) {
+		t.Fatalf("SendUserFile got fileID=%q name=%q type=%q msgType=%q content=%s err=%v", fileID, lastUploadedName, lastUploadedType, lastMsgType, lastMsgContent, err)
 	}
 
 	replyID, err := c.ReplyComment(ctx, "docx", "docTok", "cmt1", "reply comment ok")
@@ -121,5 +165,14 @@ func TestSDKClientAtomicActions(t *testing.T) {
 
 	if err := c.ReactMessageWithEmoji(ctx, "om_target", "OK"); err != nil || lastReactionEmoji != "OK" {
 		t.Fatalf("ReactMessageWithEmoji emoji=%q err=%v", lastReactionEmoji, err)
+	}
+
+	if err := c.ReactCommentWithEmoji(ctx, model.CommentMeta{
+		FileType:  "docx",
+		FileToken: "docTok",
+		CommentID: "cmt1",
+		ReplyID:   "rep1",
+	}, "", "THUMBSUP"); err != nil || lastCommentReactionEmoji != "THUMBSUP" {
+		t.Fatalf("ReactCommentWithEmoji emoji=%q err=%v", lastCommentReactionEmoji, err)
 	}
 }

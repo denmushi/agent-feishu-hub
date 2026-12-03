@@ -22,7 +22,6 @@ feishu_bots:
     owner_private_chat_id: ""
     allowed_senders:
       - "ou_your_open_id" # Hub 入口层严格本人拦截
-    ack_reaction: true
     enable_group_mentions: true
     enable_document_comments: true
 

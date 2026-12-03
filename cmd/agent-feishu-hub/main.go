@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -67,6 +68,8 @@ func main() {
 		err = cmdSendChat(args)
 	case "reply-comment":
 		err = cmdReplyComment(args)
+	case "send-file":
+		err = cmdSendFile(args)
 	case "react":
 		err = cmdReact(args)
 	case "-h", "--help", "help":
@@ -100,11 +103,12 @@ func printUsage() {
     agent-feishu-hub init-secrets [--file ~/.config/agent-feishu-hub/secrets.env] 生成 0600 本地凭据模板（不覆盖已有密钥）
 
   原子 Bot 发信工具（由本地/桌面版 Agent 调用，自动发现运行中的 local_api）:
-    agent-feishu-hub send-user     [--to owner|sender|ou_xxx] [--trace FS-xxx] [--worker w1] (--text | --file | --stdin)
-    agent-feishu-hub reply-message [--message-id om_xxx] [--in-thread] [--trace FS-xxx] [--worker w1] (--text | --file | --stdin)
-    agent-feishu-hub send-chat     --chat-id oc_xxx [--trace FS-xxx] [--worker w1] (--text | --file | --stdin)
+    agent-feishu-hub send-user     [--to owner|sender|ou_xxx] [--card] [--title 标题] [--template blue] [--trace FS-xxx] [--worker w1] (--text | --file | --stdin)
+    agent-feishu-hub reply-message [--message-id om_xxx] [--in-thread] [--card] [--title 标题] [--trace FS-xxx] [--worker w1] (--text | --file | --stdin)
+    agent-feishu-hub send-chat     --chat-id oc_xxx [--card] [--title 标题] [--trace FS-xxx] [--worker w1] (--text | --file | --stdin)
     agent-feishu-hub reply-comment [--file-type docx --file-token tok --comment-id id] [--trace FS-xxx] (--text | --file | --stdin)
-    agent-feishu-hub react         [--message-id om_xxx] [--emoji OK] [--trace FS-xxx]
+    agent-feishu-hub send-file     [--to owner|sender|ou_xxx | --chat-id oc_xxx] --path <file> [--name 文件名] [--trace FS-xxx] [--worker w1]
+    agent-feishu-hub react         [--message-id om_xxx | --file-type docx --file-token tok --comment-id id --reply-id rep] [--emoji OK] [--trace FS-xxx]
 `)
 }
 
@@ -491,16 +495,19 @@ func cmdInitSecrets(args []string) error {
 }
 
 type actionCommonFlags struct {
-	traceID     string
-	workerID    string
-	botID       string
-	text        string
-	filePath    string
-	useStdin    bool
-	apiURL      string
-	token       string
-	tokenFile   string
-	runtimeFile string
+	traceID      string
+	workerID     string
+	botID        string
+	text         string
+	filePath     string
+	useStdin     bool
+	formatCard   bool
+	cardTitle    string
+	cardTemplate string
+	apiURL       string
+	token        string
+	tokenFile    string
+	runtimeFile  string
 }
 
 func bindActionCommonFlags(fs *flag.FlagSet, c *actionCommonFlags, withText bool) {
@@ -511,11 +518,23 @@ func bindActionCommonFlags(fs *flag.FlagSet, c *actionCommonFlags, withText bool
 		fs.StringVar(&c.text, "text", "", "message text content")
 		fs.StringVar(&c.filePath, "file", "", "read message content from UTF-8 file")
 		fs.BoolVar(&c.useStdin, "stdin", false, "read message content from stdin")
+		fs.BoolVar(&c.formatCard, "card", false, "send as Feishu Markdown interactive card")
+		fs.StringVar(&c.cardTitle, "title", "", "optional card header title (implies --card)")
+		fs.StringVar(&c.cardTemplate, "template", "blue", "optional card header theme color (blue|green|orange|red|purple|grey)")
 	}
 	fs.StringVar(&c.apiURL, "api-url", "", "override local_api URL (default from runtime.json)")
 	fs.StringVar(&c.token, "token", "", "override local_api Bearer token")
 	fs.StringVar(&c.tokenFile, "token-file", "", "override local_api token file path")
 	fs.StringVar(&c.runtimeFile, "runtime-file", "", "override runtime.json path")
+}
+
+func applyCardOptions(c actionCommonFlags, req *model.BotActionRequest) {
+	title := strings.TrimSpace(c.cardTitle)
+	if c.formatCard || title != "" {
+		req.Format = "card"
+		req.Title = title
+		req.Template = strings.TrimSpace(c.cardTemplate)
+	}
 }
 
 func readActionText(c actionCommonFlags) (string, error) {
@@ -619,11 +638,13 @@ func cmdSendUser(args []string) error {
 		return err
 	}
 	return runBotActionCLI(c, true, func(text string) (model.BotActionRequest, error) {
-		return model.BotActionRequest{
+		req := model.BotActionRequest{
 			Action: model.BotActionSendUser,
 			Target: strings.TrimSpace(*target),
 			Text:   text,
-		}, nil
+		}
+		applyCardOptions(c, &req)
+		return req, nil
 	})
 }
 
@@ -640,12 +661,14 @@ func cmdReplyMessage(args []string) error {
 		if strings.TrimSpace(*messageID) == "" && strings.TrimSpace(c.traceID) == "" {
 			return model.BotActionRequest{}, errors.New("reply-message requires --message-id or --trace")
 		}
-		return model.BotActionRequest{
+		req := model.BotActionRequest{
 			Action:    model.BotActionReplyMessage,
 			MessageID: strings.TrimSpace(*messageID),
 			InThread:  *inThread,
 			Text:      text,
-		}, nil
+		}
+		applyCardOptions(c, &req)
+		return req, nil
 	})
 }
 
@@ -661,11 +684,13 @@ func cmdSendChat(args []string) error {
 		if strings.TrimSpace(*chatID) == "" && strings.TrimSpace(c.traceID) == "" {
 			return model.BotActionRequest{}, errors.New("send-chat requires --chat-id or --trace")
 		}
-		return model.BotActionRequest{
+		req := model.BotActionRequest{
 			Action: model.BotActionSendChat,
 			ChatID: strings.TrimSpace(*chatID),
 			Text:   text,
-		}, nil
+		}
+		applyCardOptions(c, &req)
+		return req, nil
 	})
 }
 
@@ -694,22 +719,88 @@ func cmdReplyComment(args []string) error {
 	})
 }
 
-func cmdReact(args []string) error {
-	fs := flag.NewFlagSet("react", flag.ContinueOnError)
-	messageID := fs.String("message-id", "", "target Feishu message_id (optional if --trace is set)")
-	emoji := fs.String("emoji", "OK", "Feishu reaction emoji_type (e.g. OK, THUMBSUP, DONE)")
+func cmdSendFile(args []string) error {
+	fs := flag.NewFlagSet("send-file", flag.ContinueOnError)
+	target := fs.String("to", "", "user recipient: owner | sender | ou_... (defaults to owner unless --chat-id is set)")
+	chatID := fs.String("chat-id", "", "target Feishu chat_id (oc_...)")
+	filePath := fs.String("path", "", "path to local file to upload and send")
+	displayName := fs.String("name", "", "optional display filename in Feishu (defaults to basename of --path)")
 	var c actionCommonFlags
 	bindActionCommonFlags(fs, &c, false)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	return runBotActionCLI(c, false, func(_ string) (model.BotActionRequest, error) {
-		if strings.TrimSpace(*messageID) == "" && strings.TrimSpace(c.traceID) == "" {
-			return model.BotActionRequest{}, errors.New("react requires --message-id or --trace")
+		if strings.TrimSpace(*target) != "" && strings.TrimSpace(*chatID) != "" {
+			return model.BotActionRequest{}, errors.New("specify only one of --to or --chat-id")
+		}
+		p := strings.TrimSpace(*filePath)
+		if p == "" {
+			return model.BotActionRequest{}, errors.New("send-file requires --path")
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			return model.BotActionRequest{}, fmt.Errorf("stat --path %q: %w", p, err)
+		}
+		if info.IsDir() {
+			return model.BotActionRequest{}, fmt.Errorf("--path %q is a directory", p)
+		}
+		if info.Size() == 0 {
+			return model.BotActionRequest{}, fmt.Errorf("file %q is empty", p)
+		}
+		if info.Size() > feishu.MaxUploadFileBytes {
+			return model.BotActionRequest{}, fmt.Errorf("file %q exceeds %dMB upload limit", p, feishu.MaxUploadFileBytes/(1024*1024))
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return model.BotActionRequest{}, fmt.Errorf("read --path %q: %w", p, err)
+		}
+		name := strings.TrimSpace(*displayName)
+		if name == "" {
+			name = filepath.Base(p)
+		}
+		resolvedTarget := strings.TrimSpace(*target)
+		if resolvedTarget == "" && strings.TrimSpace(*chatID) == "" {
+			resolvedTarget = "owner"
+		}
+		return model.BotActionRequest{
+			Action:         model.BotActionSendFile,
+			Target:         resolvedTarget,
+			ChatID:         strings.TrimSpace(*chatID),
+			FileName:       name,
+			FileDataBase64: base64.StdEncoding.EncodeToString(raw),
+		}, nil
+	})
+}
+
+func cmdReact(args []string) error {
+	fs := flag.NewFlagSet("react", flag.ContinueOnError)
+	messageID := fs.String("message-id", "", "target Feishu message_id (optional if --trace is set)")
+	fileType := fs.String("file-type", "", "Drive comment file type (docx, bitable, sheet, doc, slides, file, apps)")
+	fileToken := fs.String("file-token", "", "Drive comment file token")
+	commentID := fs.String("comment-id", "", "Drive comment ID")
+	replyID := fs.String("reply-id", "", "Drive comment reply ID")
+	emoji := fs.String("emoji", "", "Feishu reaction emoji_type (default OK for messages, Get for comments)")
+	var c actionCommonFlags
+	bindActionCommonFlags(fs, &c, false)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return runBotActionCLI(c, false, func(_ string) (model.BotActionRequest, error) {
+		hasComment := strings.TrimSpace(*fileType) != "" &&
+			strings.TrimSpace(*fileToken) != "" &&
+			strings.TrimSpace(*commentID) != "" &&
+			strings.TrimSpace(*replyID) != ""
+		if strings.TrimSpace(*messageID) == "" && !hasComment && strings.TrimSpace(c.traceID) == "" {
+			return model.BotActionRequest{}, errors.New("react requires --message-id, comment coordinates, or --trace")
 		}
 		return model.BotActionRequest{
 			Action:    model.BotActionReact,
 			MessageID: strings.TrimSpace(*messageID),
+			FileType:  strings.TrimSpace(*fileType),
+			FileToken: strings.TrimSpace(*fileToken),
+			CommentID: strings.TrimSpace(*commentID),
+			ReplyID:   strings.TrimSpace(*replyID),
 			Emoji:     strings.TrimSpace(*emoji),
 		}, nil
 	})

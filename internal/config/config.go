@@ -112,10 +112,10 @@ type FeishuConfig struct {
 	resolvedAppSecret string
 }
 
-// EffectiveAckReaction reports whether incoming verified events receive an initial ack emoji reaction.
+// EffectiveAckReaction reports whether legacy automatic ack reactions are enabled (defaults to false; reactions are triggered explicitly by agents).
 func (f FeishuConfig) EffectiveAckReaction() bool {
 	if f.AckReaction == nil {
-		return true
+		return false
 	}
 	return *f.AckReaction
 }

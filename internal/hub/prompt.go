@@ -107,17 +107,19 @@ func BuildPrompt(
 	}
 
 	sb.WriteString("\n[回复工具说明]\n")
-	sb.WriteString("- 注意: Hub 不会自动将本会话输出发回飞书；请由你结合用户意图和目录规则自主决定是否回复、回复目标与回复时机。\n")
+	sb.WriteString("- 注意: Hub 工程层不会自动回复消息，也不会自动添加表情；所有回信与表情均由你自主决策并调用原子命令触发。\n")
+	sb.WriteString("- 表达建议: 需异步处理/耗时排查时先发一句简短普通文本回音；正文输出保持克制精炼（3~8 行以内），结构化汇报优先用 `--card --title \"...\"` 发卡片；超过 ~400 字的长内容优先写入飞书云文档（聊天只发精简摘要卡片+链接）或使用 `send-file` 发文件，勿在聊天大段刷屏。\n")
 	sb.WriteString(fmt.Sprintf("- 常用原子命令（推荐携带 `--trace %s` 与可选 `--worker <worker_id>`）：\n", traceID))
-	sb.WriteString(fmt.Sprintf("  - 私聊发人: `agent-feishu-hub send-user --to owner|sender|<open_id> --trace %s --text \"...\"`\n", traceID))
+	sb.WriteString(fmt.Sprintf("  - 私聊发人（可加 `--card --title \"标题\"`）: `agent-feishu-hub send-user --to owner|sender|<open_id> --trace %s --text \"...\"`\n", traceID))
 	if ev.MessageID != "" {
-		sb.WriteString(fmt.Sprintf("  - 原地回复: `agent-feishu-hub reply-message --message-id %s [--in-thread] --trace %s --text \"...\"`\n", ev.MessageID, traceID))
-		sb.WriteString(fmt.Sprintf("  - 仅加表情: `agent-feishu-hub react --message-id %s --emoji OK --trace %s`\n", ev.MessageID, traceID))
+		sb.WriteString(fmt.Sprintf("  - 原地回复（可加 `--card`）: `agent-feishu-hub reply-message --message-id %s [--in-thread] --trace %s --text \"...\"`\n", ev.MessageID, traceID))
+		sb.WriteString(fmt.Sprintf("  - 加表情（消息/评论均支持）: `agent-feishu-hub react --message-id %s --emoji OK --trace %s`\n", ev.MessageID, traceID))
 	} else {
-		sb.WriteString(fmt.Sprintf("  - 回复消息: `agent-feishu-hub reply-message --message-id <om_xxx> [--in-thread] --trace %s --text \"...\"`\n", traceID))
-		sb.WriteString(fmt.Sprintf("  - 仅加表情: `agent-feishu-hub react --message-id <om_xxx> --emoji OK --trace %s`\n", traceID))
+		sb.WriteString(fmt.Sprintf("  - 回复消息（可加 `--card`）: `agent-feishu-hub reply-message --message-id <om_xxx> [--in-thread] --trace %s --text \"...\"`\n", traceID))
+		sb.WriteString(fmt.Sprintf("  - 加表情（消息/评论均支持）: `agent-feishu-hub react --trace %s --emoji OK`\n", traceID))
 	}
-	sb.WriteString(fmt.Sprintf("  - 指定群聊: `agent-feishu-hub send-chat --chat-id <oc_xxx> --trace %s --text \"...\"`\n", traceID))
+	sb.WriteString(fmt.Sprintf("  - 指定群聊（可加 `--card`）: `agent-feishu-hub send-chat --chat-id <oc_xxx> --trace %s --text \"...\"`\n", traceID))
+	sb.WriteString(fmt.Sprintf("  - 发送文件附件: `agent-feishu-hub send-file --to owner --path <file> --trace %s`\n", traceID))
 	if ev.SourceType == model.SourceDocumentComment && ev.Comment != nil {
 		sb.WriteString(fmt.Sprintf("  - 回复评论: `agent-feishu-hub reply-comment --file-type %s --file-token %s --comment-id %s --trace %s --text \"...\"`\n",
 			ev.Comment.FileType, ev.Comment.FileToken, ev.Comment.CommentID, traceID))

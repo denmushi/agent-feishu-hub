@@ -113,25 +113,32 @@ const (
 	BotActionReplyMessage BotActionType = "reply_message"
 	BotActionSendChat     BotActionType = "send_chat"
 	BotActionReplyComment BotActionType = "reply_comment"
+	BotActionSendFile     BotActionType = "send_file"
 	BotActionReact        BotActionType = "react"
 )
 
 // BotActionRequest describes an explicit Feishu bot action requested over local API / WS tunnel.
 type BotActionRequest struct {
-	ActionID  string        `json:"action_id,omitempty"`
-	Action    BotActionType `json:"action"`
-	BotID     string        `json:"bot_id,omitempty"`
-	TraceID   string        `json:"trace_id,omitempty"`
-	WorkerID  string        `json:"worker_id,omitempty"`
-	Target    string        `json:"target,omitempty"` // owner | sender | ou_...
-	ChatID    string        `json:"chat_id,omitempty"`
-	MessageID string        `json:"message_id,omitempty"`
-	InThread  bool          `json:"in_thread,omitempty"`
-	FileType  string        `json:"file_type,omitempty"`
-	FileToken string        `json:"file_token,omitempty"`
-	CommentID string        `json:"comment_id,omitempty"`
-	Emoji     string        `json:"emoji,omitempty"`
-	Text      string        `json:"text,omitempty"`
+	ActionID       string        `json:"action_id,omitempty"`
+	Action         BotActionType `json:"action"`
+	BotID          string        `json:"bot_id,omitempty"`
+	TraceID        string        `json:"trace_id,omitempty"`
+	WorkerID       string        `json:"worker_id,omitempty"`
+	Target         string        `json:"target,omitempty"` // owner | sender | ou_...
+	ChatID         string        `json:"chat_id,omitempty"`
+	MessageID      string        `json:"message_id,omitempty"`
+	InThread       bool          `json:"in_thread,omitempty"`
+	FileType       string        `json:"file_type,omitempty"`
+	FileToken      string        `json:"file_token,omitempty"`
+	CommentID      string        `json:"comment_id,omitempty"`
+	ReplyID        string        `json:"reply_id,omitempty"`
+	Emoji          string        `json:"emoji,omitempty"`
+	Format         string        `json:"format,omitempty"` // "" | "text" | "card"
+	Title          string        `json:"title,omitempty"`
+	Template       string        `json:"template,omitempty"`
+	Text           string        `json:"text,omitempty"`
+	FileName       string        `json:"file_name,omitempty"`
+	FileDataBase64 string        `json:"file_data_base64,omitempty"`
 }
 
 // BotActionResult returns the outcome of executing a BotActionRequest.
